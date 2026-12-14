@@ -71,8 +71,10 @@ type Config struct {
 	ExporterInsecure bool
 
 	// SamplerRatio sets the head-based parent-based + ratio sampler.
-	// 0 disables tracing entirely; 1 (default when zero) samples every
-	// root span. Values between 0 and 1 sample that fraction.
+	// The zero value samples every root span, matching the SDK default;
+	// so does any value of 1 or more. Values between 0 and 1 sample that
+	// fraction. A negative value samples nothing, which turns tracing off
+	// without removing the Init call.
 	SamplerRatio float64
 
 	// ExtraResourceAttrs are appended to the standard set
@@ -238,11 +240,12 @@ func buildExporter(ctx context.Context, cfg Config) (sdktrace.SpanExporter, erro
 	}
 }
 
-// buildSampler returns the parent-based + ratio sampler. Ratio 0 is a
-// "never sample" sampler — useful for shutting tracing off without
-// removing the Init call. Negative or > 1 ratios are clamped because
-// the SDK panics otherwise; the cost of a permissive normalisation is
-// lower than the cost of a startup crash from a bad env var.
+// buildSampler returns the parent-based + ratio sampler. Ratio 0 (unset)
+// samples everything; a negative ratio is the "never sample" sampler, for
+// shutting tracing off without removing the Init call. Ratios of 1 or
+// more are clamped to always-sample rather than handed to the SDK, so an
+// out-of-range value degrades to a sensible default instead of failing
+// at startup.
 func buildSampler(ratio float64) sdktrace.Sampler {
 	switch {
 	case ratio <= 0:
