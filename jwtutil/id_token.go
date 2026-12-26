@@ -69,6 +69,48 @@ type IDClaims struct {
 	// an empty JSON array — a plan-less account and an un-wired
 	// entitlements fetcher must be indistinguishable on the wire.
 	PlanIDs []string `json:"plan_ids,omitempty"`
+
+	// Entitlements carries one entry per app the user has access to,
+	// keyed by application code (e.g. "aurora"). Populated by auth-
+	// server at token-issuance time from entitlements-service's
+	// GET /users/{user_id}/entitlements endpoint (identity-platform-go
+	// ADR-0028 Decision 2 — hybrid check location). Relying parties
+	// read the claim side-channel to gate access without a live
+	// entitlements-service call.
+	//
+	// Nil / empty map omits the claim entirely rather than emitting
+	// an empty JSON object — an app-less user and an un-wired
+	// entitlements fetcher must be indistinguishable on the wire.
+	Entitlements map[string]EntitlementClaim `json:"entitlements,omitempty"`
+}
+
+// EntitlementClaim is one entry in the id_token's entitlements claim.
+// Maps 1:1 to entitlements-service's AppEntitlement DTO; auth-server
+// is the sole writer and resource servers decode this by keying into
+// IDClaims.Entitlements[appCode].
+//
+// Status is the canonical lifecycle value:
+//   - "trialing"       — trial window open; access permitted, UI nags
+//   - "trial_expired"  — trial elapsed, no paid conversion; gate access
+//   - "active"         — trial-less plan or converted paid subscription
+//   - "past_due"       — Lago dunning (reserved; not emitted yet)
+//
+// TrialEndsAt is RFC 3339 (empty when the row has no trial). Keeping
+// it a string here means the claim set encodes/decodes without
+// pulling time.Time's JSON format quirks into resource servers that
+// only need to compare strings.
+//
+// All other fields except Status are omitempty — a minimal claim with
+// just {Status: "active"} is wire-valid.
+type EntitlementClaim struct {
+	Status             string   `json:"status"`
+	PlanCode           string   `json:"plan_code,omitempty"`
+	Tier               string   `json:"tier,omitempty"`
+	TrialEndsAt        string   `json:"trial_ends_at,omitempty"`
+	AccountID          string   `json:"account_id,omitempty"`
+	SeatID             string   `json:"seat_id,omitempty"`
+	Bundles            []string `json:"bundles,omitempty"`
+	LagoSubscriptionID string   `json:"lago_subscription_id,omitempty"`
 }
 
 // SignIDToken signs OIDC ID-token claims with RSASSA-PKCS1-v1_5 + SHA-256
