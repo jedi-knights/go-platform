@@ -148,6 +148,76 @@ func TestSignIDToken_OmitsPlanIDsWhenEmpty(t *testing.T) {
 	}
 }
 
+// TestSignIDToken_Entitlements covers the identity-platform-go
+// ADR-0028 Decision 2 claim: auth-server stamps entitlements into the
+// ID token so resource servers (Aurora, future apps) gate access from
+// the claim rather than a live entitlements-service call.
+func TestSignIDToken_Entitlements(t *testing.T) {
+	t.Parallel()
+	priv := newIDTokenKey(t)
+	now := time.Now().Truncate(time.Second)
+	claims := makeIDClaims(now, "aurora")
+	claims.Entitlements = map[string]jwtutil.EntitlementClaim{
+		"aurora": {
+			Status:      "trialing",
+			PlanCode:    "aurora-pro",
+			Tier:        "addon",
+			TrialEndsAt: "2027-01-08T12:00:00.000Z",
+			AccountID:   "acc-1",
+			SeatID:      "seat-1",
+			Bundles:     []string{"aurora-core"},
+		},
+	}
+
+	raw, err := jwtutil.SignIDToken(claims, priv, "kid-1")
+	if err != nil {
+		t.Fatalf("SignIDToken: %v", err)
+	}
+	got, err := jwtutil.ParseIDToken(context.Background(), raw, idKeySource(t, "kid-1", &priv.PublicKey), "aurora")
+	if err != nil {
+		t.Fatalf("ParseIDToken: %v", err)
+	}
+	aurora, ok := got.Entitlements["aurora"]
+	if !ok {
+		t.Fatalf("entitlements[aurora] missing: %+v", got.Entitlements)
+	}
+	if aurora.Status != "trialing" {
+		t.Errorf("status = %q, want trialing", aurora.Status)
+	}
+	if aurora.PlanCode != "aurora-pro" {
+		t.Errorf("plan_code = %q, want aurora-pro", aurora.PlanCode)
+	}
+	if aurora.TrialEndsAt != "2027-01-08T12:00:00.000Z" {
+		t.Errorf("trial_ends_at = %q, want 2027-01-08T12:00:00.000Z", aurora.TrialEndsAt)
+	}
+	if len(aurora.Bundles) != 1 || aurora.Bundles[0] != "aurora-core" {
+		t.Errorf("bundles = %v, want [aurora-core]", aurora.Bundles)
+	}
+}
+
+// TestSignIDToken_OmitsEntitlementsWhenEmpty guards the omitempty
+// contract. An app-less user and an un-wired entitlements fetcher
+// must both render as absent on the wire so resource servers that
+// never read the claim do not accidentally see an empty object.
+func TestSignIDToken_OmitsEntitlementsWhenEmpty(t *testing.T) {
+	t.Parallel()
+	priv := newIDTokenKey(t)
+	claims := makeIDClaims(time.Now(), "aurora")
+	// Entitlements left at nil; omitempty must drop the field.
+
+	raw, err := jwtutil.SignIDToken(claims, priv, "kid-1")
+	if err != nil {
+		t.Fatalf("SignIDToken: %v", err)
+	}
+	parsed, _, err := new(jwt.Parser).ParseUnverified(raw, jwt.MapClaims{})
+	if err != nil {
+		t.Fatalf("ParseUnverified: %v", err)
+	}
+	if _, present := parsed.Claims.(jwt.MapClaims)["entitlements"]; present {
+		t.Errorf("entitlements must be omitted when empty; got present in %v", parsed.Claims)
+	}
+}
+
 // TestSignIDToken_OmitsActiveAccountIDWhenEmpty guards the omitempty
 // contract — pre-E7-S3c consumers must still see the claim absent from
 // the serialized token when the issuer did not populate it.
